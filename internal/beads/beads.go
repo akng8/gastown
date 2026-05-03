@@ -1135,12 +1135,26 @@ func (b *Beads) ReadyWithType(issueType string) ([]*Issue, error) {
 
 // Show returns detailed information about an issue.
 func (b *Beads) Show(id string) (*Issue, error) {
-	// Route cross-rig queries via routes.jsonl so that rig-level bead IDs
-	// (e.g., "gt-abc123") resolve to the correct rig database.
-	targetDir := ResolveRoutingTarget(b.getTownRoot(), id, b.getResolvedBeadsDir())
-	if targetDir != b.getResolvedBeadsDir() {
-		target := NewWithBeadsDir(filepath.Dir(targetDir), targetDir)
-		return target.Show(id)
+	// Agent-session beads are town-level lifecycle records even when their
+	// human-readable IDs carry a rig prefix (for example np-nba_pims-polecat-*).
+	// Do not apply normal prefix routing once the wrapper is already bound to
+	// the town database, or reads will incorrectly look in the rig database.
+	if IsAgentSessionBead(id) {
+		if townRoot := b.getTownRoot(); townRoot != "" {
+			townBeadsDir := filepath.Join(townRoot, ".beads")
+			if b.getResolvedBeadsDir() != townBeadsDir {
+				target := NewWithBeadsDir(townRoot, townBeadsDir)
+				return target.Show(id)
+			}
+		}
+	} else {
+		// Route cross-rig queries via routes.jsonl so that rig-level bead IDs
+		// (e.g., "gt-abc123") resolve to the correct rig database.
+		targetDir := ResolveRoutingTarget(b.getTownRoot(), id, b.getResolvedBeadsDir())
+		if targetDir != b.getResolvedBeadsDir() {
+			target := NewWithBeadsDir(filepath.Dir(targetDir), targetDir)
+			return target.Show(id)
+		}
 	}
 
 	if b.store != nil {

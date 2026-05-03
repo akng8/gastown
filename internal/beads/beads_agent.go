@@ -33,6 +33,26 @@ func (b *Beads) lockAgentBead(id string) (*flock.Flock, error) {
 	return fl, nil
 }
 
+// agentSessionTarget returns the Beads wrapper that owns agent-session beads.
+// Gas Town stores agent lifecycle beads in the town database so the global
+// feed, deacon, and mayor can observe every rig without scanning each rig DB.
+// Their IDs still carry the rig prefix for readability, so normal prefix
+// routing would incorrectly send np-... agent beads to nba_pims/.beads.
+func (b *Beads) agentSessionTarget(id string) (*Beads, bool) {
+	if !IsAgentSessionBead(id) {
+		return b, false
+	}
+	townRoot := b.getTownRoot()
+	if townRoot == "" {
+		return b, false
+	}
+	townBeadsDir := filepath.Join(townRoot, ".beads")
+	if b.getResolvedBeadsDir() == townBeadsDir {
+		return b, false
+	}
+	return NewWithBeadsDir(townRoot, townBeadsDir), true
+}
+
 // AgentFields holds structured fields for agent beads.
 // These are stored as "key: value" lines in the description.
 type AgentFields struct {
@@ -209,23 +229,14 @@ func (b *Beads) CreateAgentBead(id, title string, fields *AgentFields) (*Issue, 
 		return nil, fmt.Errorf("refusing to create agent bead: %w (got %q)", ErrFlagTitle, title)
 	}
 
-	// Resolve where this bead will actually be written (handles multi-repo routing)
-	targetDir := ResolveRoutingTarget(b.getTownRoot(), id, b.getResolvedBeadsDir())
+	target, _ := b.agentSessionTarget(id)
+	targetDir := target.getResolvedBeadsDir()
 
 	// Ensure target database has custom types configured.
 	// This is cached (sentinel file + in-memory) so repeated calls are fast.
 	// On fresh rigs, this may fail if the database can't be initialized.
 	// Don't bail out — try the bd create calls anyway (GH#1769).
 	_ = EnsureCustomTypes(targetDir)
-
-	// For routed cross-rig bead IDs, run bd from the town root so bd's own
-	// prefix router resolves the target once. Running from a rig worktree with
-	// a routed BEADS_DIR can double-stack the path for imported rigs.
-	target := b
-	townRoot := b.getTownRoot()
-	if townRoot != "" && ExtractPrefix(id) != "" {
-		target = NewWithBeadsDir(townRoot, filepath.Join(townRoot, ".beads"))
-	}
 
 	description := FormatAgentDescription(title, fields)
 
@@ -246,14 +257,6 @@ func (b *Beads) CreateAgentBead(id, title string, fields *AgentFields) (*Issue, 
 			a = append(a, "--actor="+actor)
 		}
 		return a
-	}
-
-	// Create agent bead in the target database. Use a routed Beads instance
-	// when the bead's prefix routes to a different rig than our own database.
-	// Without this, agent beads for rig polecats (e.g., be-beads-polecat-rust)
-	// would be created in the wrong database, failing type validation.
-	if targetDir != b.getResolvedBeadsDir() {
-		target = NewWithBeadsDir(filepath.Dir(targetDir), targetDir)
 	}
 
 	out, err := target.run(buildArgs()...)
@@ -291,6 +294,11 @@ func (b *Beads) CreateAgentBead(id, title string, fields *AgentFields) (*Issue, 
 // - If bead is closed (legacy state), reopen then update
 // - If bead is in unknown state, falls back to show+update
 func (b *Beads) CreateOrReopenAgentBead(id, title string, fields *AgentFields) (*Issue, error) {
+	target, routed := b.agentSessionTarget(id)
+	if routed {
+		return target.CreateOrReopenAgentBead(id, title, fields)
+	}
+
 	// First try to create the bead (no lock needed - create is atomic)
 	issue, err := b.CreateAgentBead(id, title, fields)
 	if err == nil {
@@ -314,7 +322,7 @@ func (b *Beads) CreateOrReopenAgentBead(id, title string, fields *AgentFields) (
 	// We need a Beads instance pointed at the target to run show/update/reopen,
 	// because bd show/update don't route cross-rig when BEADS_DIR is set (gt-mh3tb).
 	targetDir := ResolveRoutingTarget(b.getTownRoot(), id, b.getResolvedBeadsDir())
-	target := b
+	target = b
 	if targetDir != b.getResolvedBeadsDir() {
 		target = NewWithBeadsDir(filepath.Dir(targetDir), targetDir)
 	}
@@ -366,6 +374,11 @@ func (b *Beads) CreateOrReopenAgentBead(id, title string, fields *AgentFields) (
 //
 // This is the standard nuke path (gt-14b8o).
 func (b *Beads) ResetAgentBeadForReuse(id, reason string) error {
+	target, routed := b.agentSessionTarget(id)
+	if routed {
+		return target.ResetAgentBeadForReuse(id, reason)
+	}
+
 	// Lock the agent bead to prevent concurrent read-modify-write races.
 	// Without this, a concurrent CreateOrReopenAgentBead could overwrite
 	// the nuked state we're about to set. See gt-joazs.
@@ -379,7 +392,7 @@ func (b *Beads) ResetAgentBeadForReuse(id, reason string) error {
 	// Without this, cross-rig agent beads (e.g., bd-beads-polecat-obsidian
 	// from gastown) would be looked up in the local rig's database and fail.
 	targetDir := ResolveRoutingTarget(b.getTownRoot(), id, b.getResolvedBeadsDir())
-	target := b
+	target = b
 	if targetDir != b.getResolvedBeadsDir() {
 		target = NewWithBeadsDir(filepath.Dir(targetDir), targetDir)
 	}
@@ -423,12 +436,11 @@ func (b *Beads) ResetAgentBeadForReuse(id, reason string) error {
 // when the agent bead routes to a different beads dir via routes.jsonl.
 func (b *Beads) UpdateAgentState(id string, state string) (retErr error) {
 	defer func() { telemetry.RecordAgentStateChange(context.Background(), id, state, nil, retErr) }()
-	targetDir := ResolveRoutingTarget(b.getTownRoot(), id, b.getResolvedBeadsDir())
-	target := b
-	if targetDir != b.getResolvedBeadsDir() {
-		target = NewWithBeadsDir(filepath.Dir(targetDir), targetDir)
+	target, routed := b.agentSessionTarget(id)
+	if routed {
+		return target.UpdateAgentDescriptionFields(id, AgentFieldUpdates{AgentState: &state})
 	}
-	return target.UpdateAgentDescriptionFields(id, AgentFieldUpdates{AgentState: &state})
+	return b.UpdateAgentDescriptionFields(id, AgentFieldUpdates{AgentState: &state})
 }
 
 // SetHookBead and ClearHookBead removed (hq-l6mm5).
@@ -460,6 +472,11 @@ type AgentFieldUpdates struct {
 // condition where concurrent callers updating different fields overwrite each
 // other because the entire description is replaced.
 func (b *Beads) UpdateAgentDescriptionFields(id string, updates AgentFieldUpdates) error {
+	target, routed := b.agentSessionTarget(id)
+	if routed {
+		return target.UpdateAgentDescriptionFields(id, updates)
+	}
+
 	// Validate notification level if provided
 	if updates.NotificationLevel != nil {
 		level := *updates.NotificationLevel
@@ -610,6 +627,11 @@ func (b *Beads) GetAgentNotificationLevel(id string) (string, error) {
 // GetAgentBead retrieves an agent bead by ID.
 // Returns nil if not found.
 func (b *Beads) GetAgentBead(id string) (*Issue, *AgentFields, error) {
+	target, routed := b.agentSessionTarget(id)
+	if routed {
+		return target.GetAgentBead(id)
+	}
+
 	issue, err := b.Show(id)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {

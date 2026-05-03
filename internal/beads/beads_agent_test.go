@@ -254,6 +254,77 @@ func TestUpdateAgentState_UsesExplicitBeadsDir(t *testing.T) {
 	}
 }
 
+func TestUpdateAgentState_UsesTownBeadsForRigPrefixedAgentID(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses Unix shell script mocks for bd")
+	}
+	townRoot := t.TempDir()
+	townBeadsDir := filepath.Join(townRoot, ".beads")
+	rigDir := filepath.Join(townRoot, "nba_pims")
+	rigBeadsDir := filepath.Join(rigDir, ".beads")
+	if err := os.MkdirAll(filepath.Join(townRoot, "mayor"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(townRoot, "mayor", "town.json"), []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(townBeadsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(rigBeadsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(townBeadsDir, "routes.jsonl"), []byte("{\"prefix\":\"np-\",\"path\":\"nba_pims\"}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	installMockBDRequireExplicitBeadsDir(t, townBeadsDir)
+
+	bd := NewWithBeadsDir(rigDir, rigBeadsDir)
+	if err := bd.UpdateAgentState("np-nba_pims-polecat-garnet", "working"); err != nil {
+		t.Fatalf("UpdateAgentState: %v", err)
+	}
+}
+
+func TestGetAgentBead_UsesTownBeadsForRigPrefixedAgentID(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses Unix shell script mocks for bd")
+	}
+	townRoot := t.TempDir()
+	townBeadsDir := filepath.Join(townRoot, ".beads")
+	rigDir := filepath.Join(townRoot, "nba_pims")
+	rigBeadsDir := filepath.Join(rigDir, ".beads")
+	if err := os.MkdirAll(filepath.Join(townRoot, "mayor"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(townRoot, "mayor", "town.json"), []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(townBeadsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(rigBeadsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(townBeadsDir, "routes.jsonl"), []byte("{\"prefix\":\"np-\",\"path\":\"nba_pims\"}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	installMockBDRequireExplicitBeadsDir(t, townBeadsDir)
+
+	bd := NewWithBeadsDir(rigDir, rigBeadsDir)
+	_, fields, err := bd.GetAgentBead("np-nba_pims-polecat-garnet")
+	if err != nil {
+		t.Fatalf("GetAgentBead: %v", err)
+	}
+	if fields == nil {
+		t.Fatal("GetAgentBead returned nil fields")
+	}
+	if fields.AgentState != "idle" {
+		t.Fatalf("fields.AgentState = %q, want %q", fields.AgentState, "idle")
+	}
+}
+
 func TestIsAgentBeadByID(t *testing.T) {
 	tests := []struct {
 		name string
